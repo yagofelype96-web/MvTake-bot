@@ -318,7 +318,7 @@ client.on(Events.MessageCreate, async message => {
 const CARGO_VERIFICADO = "✅・Verificado";   // nome do cargo de acesso
 const CARGO_STAFF      = "Staff";            // quem enxerga os tickets
 const CATEGORIA_TICKETS = "🎫・TICKETS";      // nome da categoria criada pelo bot
-const LINK_DO_SITE      = "https://mvcommunity.onrender.com/";
+const LINK_DO_SITE      = "https://mvdeveloepr232.onrender.com/";
 
 const TIPOS_TICKET = {
   denuncia: {
