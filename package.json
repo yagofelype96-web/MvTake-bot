@@ -1,0 +1,15 @@
+{
+  "name": "chatgpt-discord-gemini",
+  "version": "1.0.0",
+  "description": "Bot de Discord com Google Gemini",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "register": "node register-commands.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "discord.js": "^14.0.0",
+    "dotenv": "^16.4.5"
+  }
+}
