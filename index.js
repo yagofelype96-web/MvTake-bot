@@ -10,7 +10,8 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder
+  EmbedBuilder,
+  StringSelectMenuBuilder
 } = require("discord.js");
 const { GoogleGenAI } = require("@google/genai");
 
@@ -166,6 +167,7 @@ client.on(Events.MessageCreate, async message => {
       "`!listar` — mostra o nome atual de cada canal\n" +
       "`!painel-verificacao` — manda o painel de verificação no canal\n" +
       "`!painel-tickets` — manda o painel de tickets no canal\n" +
+      "`!travar-canais` — esconde tudo de quem não se verificou\n" +
       "Os comandos de canal são só para Administrador."
     );
     return;
@@ -315,10 +317,32 @@ client.on(Events.MessageCreate, async message => {
 // ==========================================================
 // CONFIGURAÇÃO DO SERVIDOR
 // ==========================================================
-const CARGO_VERIFICADO = "✅・Verificado";   // nome do cargo de acesso
+const CARGO_VERIFICADO = "✅・Verificado";   // cargo que libera o servidor
+const CARGO_NAO_VERIFICADO = "❌・Não verificado"; // fica com quem ainda não se verificou
+
+// Cargos de gênero — a pessoa escolhe na verificação. Deixe lista vazia [] para desligar.
+const CARGOS_GENERO = {
+  homem:      "♂・Homem",
+  mulher:     "♀・Mulher",
+  nb:         "⚧・Não binário",
+  prefiro:    null   // null = não recebe cargo nenhum
+};
+// Grupo de idade (18+). null = não cria esse cargo.
+const CARGO_ADULTO = "🔞・18+";
+
+// A categoria onde o bot esconde tudo até a pessoa se verificar.
+// O canal de verificação fica FORA dela, visível.
+const CATEGORIA_PRIVADA = "🎫・TICKETS";
 const CARGO_STAFF      = "Staff";            // quem enxerga os tickets
 const CATEGORIA_TICKETS = "🎫・TICKETS";      // nome da categoria criada pelo bot
 const LINK_DO_SITE      = "https://mvdeveloepr232.onrender.com/";
+
+// ====== PONTE COM O SITE ======
+// A chave tem que ser IGUAL à BOT_API_KEY configurada no Render.
+const SITE_URL   = "https://mvdeveloepr232.onrender.com";
+const BOT_API_KEY = process.env.BOT_API_KEY || "";
+// De quanto em quanto tempo o bot procura quem escolheu cargos no site.
+const INTERVALO_FILA = 60 * 1000;
 
 const TIPOS_TICKET = {
   denuncia: {
@@ -379,23 +403,81 @@ async function pegaCategoria(guild, nome) {
   return cat;
 }
 
+// ==========================================================
+// TRAVA DO NÃO VERIFICADO
+// Esconde todos os canais da pessoa até ela se verificar.
+// O canal onde o painel de verificação foi enviado fica visível.
+// ==========================================================
+let CANAIS_LIBERADOS = [];  // ids dos canais que ficam visíveis mesmo sem verificar
+
+async function aplicaTrava(guild, canalVerificacaoId) {
+  const cargo = await pegaCargo(guild, CARGO_NAO_VERIFICADO);
+  if (!cargo) return;
+
+  const categoriaVerificacao = guild.channels.cache.get(canalVerificacaoId || "");
+  const pai = categoriaVerificacao && categoriaVerificacao.parentId ? categoriaVerificacao.parentId : null;
+
+  let mexidos = 0;
+  for (const canal of guild.channels.cache.values()) {
+    // A própria categoria de verificação e o canal do painel continuam visíveis.
+    if (canal.id === canalVerificacaoId || canal.id === pai) continue;
+    if (canal.type !== ChannelType.GuildCategory &&
+        canal.type !== ChannelType.GuildText &&
+        canal.type !== ChannelType.GuildVoice &&
+        canal.type !== ChannelType.GuildAnnouncement) continue;
+
+    try {
+      await canal.permissionOverwrites.edit(cargo, { ViewChannel: false });
+      mexidos++;
+    } catch (e) {
+      console.error(`Não escondi ${canal.name}: ${e.message}`);
+    }
+  }
+  console.log(`Trava aplicada em ${mexidos} canais para o cargo ${CARGO_NAO_VERIFICADO}`);
+  return mexidos;
+}
+
 // Mensagem que o bot manda no canal de verificação
 async function painelVerificacao(channel) {
   const embed = new EmbedBuilder()
     .setTitle("✅ Verificação da MvCommunity")
     .setDescription(
-      "Clique no botão abaixo para liberar o acesso ao servidor.\n\n" +
-      "Você recebe o cargo de membro na hora e já pode conversar em todos os canais abertos.\n\n" +
-      "**Regras importantes**\n" +
-      "Leia o canal de regras antes de participar. Ao clicar, você concorda com elas."
+      "**Siga os três passos para liberar o servidor:**\n\n" +
+      "**1.** Escolha seu gênero no menu abaixo (opcional)\n" +
+      "**2.** Informe se você tem **18 anos ou mais** (opcional)\n" +
+      "**3.** Clique em **Verificar e entrar**\n\n" +
+      "Assim que confirmar, todos os canais do servidor ficam visíveis para você.\n" +
+      "Seus dados ficam só no seu cargo: nada é enviado para fora do Discord."
     )
     .setColor(0xc13cff)
     .setFooter({ text: "MvCommunity" });
 
-  const linha = new ActionRowBuilder().addComponents(
+  const linhaGenero = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId("sel_genero")
+      .setPlaceholder("1. Escolha seu gênero")
+      .addOptions(
+        { label: "Homem", value: "homem", emoji: "♂️" },
+        { label: "Mulher", value: "mulher", emoji: "♀️" },
+        { label: "Não binário", value: "nb", emoji: "⚧️" },
+        { label: "Prefiro não dizer", value: "prefiro", emoji: "🤐" }
+      )
+  );
+
+  const linhaIdade = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId("sel_idade")
+      .setPlaceholder("2. Você tem 18 anos ou mais?")
+      .addOptions(
+        { label: "Sim, tenho 18+", value: "sim", emoji: "🔞" },
+        { label: "Não tenho 18", value: "nao", emoji: "🧒" }
+      )
+  );
+
+  const linhaBotoes = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId("verificar")
-      .setLabel("Verificar e entrar")
+      .setLabel("3. Verificar e entrar")
       .setEmoji("✅")
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
@@ -405,7 +487,9 @@ async function painelVerificacao(channel) {
       .setURL(LINK_DO_SITE)
   );
 
-  await channel.send({ embeds: [embed], components: [linha] });
+  const msg = await channel.send({ embeds: [embed], components: [linhaGenero, linhaIdade, linhaBotoes] });
+  CANAIS_LIBERADOS.push(channel.id);
+  return msg;
 }
 
 // Mensagem com os botões de ticket
@@ -484,25 +568,74 @@ async function abreTicket(interaction, tipo) {
   await interaction.reply({ content: `Seu ticket foi aberto: <#${canal.id}>`, flags: MessageFlags.Ephemeral });
 }
 
+// Guarda o que a pessoa escolheu no painel, por id de usuário.
+const escolhas = new Map();
+
 client.on(Events.InteractionCreate, async interaction => {
+
+  // ---- Menus de escolha ----
+  if (interaction.isStringSelectMenu()) {
+    const escolha = escolhas.get(interaction.user.id) || {};
+    if (interaction.customId === "sel_genero") {
+      escolha.genero = interaction.values[0];
+    } else if (interaction.customId === "sel_idade") {
+      escolha.idade = interaction.values[0];
+    }
+    escolhas.set(interaction.user.id, escolha);
+    await interaction.reply({ content: "Anotado. Agora clique em **Verificar e entrar**.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+
   if (!interaction.isButton()) return;
 
   const id = interaction.customId;
 
   // ---- Verificação ----
   if (id === "verificar") {
-    const cargo = await pegaCargo(interaction.guild, CARGO_VERIFICADO);
-    if (!cargo) {
+    const escolha = escolhas.get(interaction.user.id) || {};
+    const entregues = [];
+
+    // 1) Cargo de verificado e saída do não verificado
+    const cargoOk = await pegaCargo(interaction.guild, CARGO_VERIFICADO);
+    if (!cargoOk) {
       await interaction.reply({ content: "Não consegui entregar o cargo. Fala com a staff.", flags: MessageFlags.Ephemeral });
       return;
     }
+
     try {
-      await interaction.member.roles.add(cargo, "Verificação concluída no site do servidor");
-      await interaction.reply({ content: "✅ Você está verificado! Aproveite o servidor.", flags: MessageFlags.Ephemeral });
+      await interaction.member.roles.add(cargoOk, "Verificação concluída");
+      entregues.push(cargoOk.name);
     } catch (e) {
-      console.error("Erro na verificação:", e.message);
+      console.error("Erro ao dar o cargo de verificado:", e.message);
       await interaction.reply({ content: "Não consegui te dar o cargo. Avise a staff pra subir o cargo do bot na lista.", flags: MessageFlags.Ephemeral });
+      return;
     }
+
+    const naoVerificado = interaction.guild.roles.cache.find(r => r.name === CARGO_NAO_VERIFICADO);
+    if (naoVerificado) {
+      try { await interaction.member.roles.remove(naoVerificado, "Verificado"); } catch {}
+    }
+
+    // 2) Cargo de gênero
+    const nomeGenero = CARGOS_GENERO[escolha.genero];
+    if (nomeGenero) {
+      const cg = await pegaCargo(interaction.guild, nomeGenero);
+      if (cg) { try { await interaction.member.roles.add(cg, "Gênero informado na verificação"); entregues.push(cg.name); } catch {} }
+    }
+
+    // 3) Cargo de 18+
+    if (escolha.idade === "sim" && CARGO_ADULTO) {
+      const ca = await pegaCargo(interaction.guild, CARGO_ADULTO);
+      if (ca) { try { await interaction.member.roles.add(ca, "Confirmou 18+"); entregues.push(ca.name); } catch {} }
+    }
+
+    escolhas.delete(interaction.user.id);
+
+    await interaction.reply({
+      content: "✅ Você está verificado! Todos os canais do servidor estão liberados.\n" +
+               (entregues.length ? "Cargos recebidos: " + entregues.join(", ") : ""),
+      flags: MessageFlags.Ephemeral
+    });
     return;
   }
 
@@ -544,6 +677,104 @@ client.on(Events.MessageCreate, async message => {
     await painelTickets(message.channel);
     await message.react("✅");
   }
+  if (t === "!travar-canais") {
+    if (!message.member?.permissions.has(PermissionFlagsBits.Administrator)) return;
+    // Quem ainda não se verificou não vê nada, menos o canal de verificação e o de regras.
+    CANAIS_LIBERADOS.push(message.channel.id);
+    const regras = message.guild.channels.cache.find(c => c.name.includes("regras") || c.name.includes("avisos"));
+    if (regras) CANAIS_LIBERADOS.push(regras.id);
+    const n = await aplicaTrava(message.guild, message.channel.id);
+    await message.reply(n === undefined
+      ? "Não consegui aplicar a trava. Confira se o bot pode gerenciar canais."
+      : `Trava aplicada em **${n}** canais. Quem não se verificou só enxerga este canal e o de avisos.`);
+  }
 });
 
+// ==========================================================
+// FILA DE CARGOS VINDA DO SITE
+// O site grava quem escolheu o quê. O bot busca e entrega aqui.
+// ==========================================================
+async function buscaPendentes() {
+  if (!BOT_API_KEY) return;
+  const r = await fetch(`${SITE_URL}/api/pendentes`, { headers: { "x-bot-key": BOT_API_KEY } });
+  if (!r.ok) throw new Error("site respondeu " + r.status);
+  return r.json();
+}
+
+async function confirmaEntrega(id) {
+  try {
+    await fetch(`${SITE_URL}/api/entregue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-bot-key": BOT_API_KEY },
+      body: JSON.stringify({ id })
+    });
+  } catch (e) {
+    console.error("Não avisei o site da entrega:", e.message);
+  }
+}
+
+async function processaFila() {
+  if (!BOT_API_KEY) return;
+
+  let dados;
+  try {
+    dados = await buscaPendentes();
+  } catch (e) {
+    // O site pode estar hibernando no plano gratuito. Tenta de novo na próxima.
+    return;
+  }
+  if (!dados || !dados.ok || !dados.pendentes || !dados.pendentes.length) return;
+
+  for (const p of dados.pendentes) {
+    const guild = client.guilds.cache.get(DISCORD_GUILD_ID);
+    if (!guild) continue;
+
+    let membro;
+    try {
+      membro = await guild.members.fetch(p.id);
+    } catch {
+      // A pessoa saiu do servidor: marca como entregue para não travar a fila.
+      await confirmaEntrega(p.id);
+      continue;
+    }
+
+    const paraDar = [];
+    if (p.cargoGenero) paraDar.push(p.cargoGenero);
+    if (p.cargoAdulto) paraDar.push(p.cargoAdulto);
+
+    let deuTudo = true;
+    for (const nome of paraDar) {
+      const cargo = await pegaCargo(guild, nome);
+      if (!cargo) { deuTudo = false; continue; }
+      try {
+        await membro.roles.add(cargo, "Escolha feita no site da MvCommunity");
+      } catch (e) {
+        console.error(`Não entreguei ${nome} para ${p.usuario}: ${e.message}`);
+        deuTudo = false;
+      }
+    }
+
+    if (deuTudo) {
+      await confirmaEntrega(p.id);
+      console.log(`Cargos entregues para ${p.usuario}: ${paraDar.join(", ")}`);
+      try {
+        await membro.send(
+          "Seus cargos foram atualizados na MvCommunity! " +
+          (paraDar.length ? paraDar.join(", ") : "")
+        );
+      } catch {}
+    }
+  }
+}
+
 client.login(DISCORD_TOKEN);
+
+client.once(Events.ClientReady, () => {
+  if (!BOT_API_KEY) {
+    console.log("BOT_API_KEY não configurada: a fila de cargos do site está desligada.");
+    return;
+  }
+  console.log("Fila do site ligada. Procurando escolhas a cada 60 segundos.");
+  processaFila();
+  setInterval(processaFila, INTERVALO_FILA);
+});
